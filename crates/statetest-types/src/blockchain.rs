@@ -362,11 +362,15 @@ impl BlockHeader {
 }
 
 impl Transaction {
-    /// Convert Transaction to TxEnv
-    /// Note: The 'to' and 'sender' fields need to be provided separately in TxEnv
+    /// Convert a blockchain test transaction to a [`TxEnv`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sender is missing, a field exceeds its target
+    /// integer range, or the transaction builder rejects the transaction.
     pub fn to_tx_env(&self) -> Result<TxEnv, String> {
-        // Determine transaction type
-        let tx_type = self.transaction_type.map(|t| t.to::<u8>()).unwrap_or(0);
+        let tx_type = u8::try_from(self.transaction_type.unwrap_or_default())
+            .map_err(|_| "Transaction type overflow")?;
 
         // Set transaction kind (to address)
         let kind = if let Some(to_addr) = self.to {
@@ -379,17 +383,22 @@ impl Transaction {
             return Err("Sender is required".to_string());
         };
 
+        let nonce = u64::try_from(self.nonce).map_err(|_| "Nonce overflow")?;
+        let gas_limit = u64::try_from(self.gas_limit).map_err(|_| "Gas limit overflow")?;
+        let max_fee_per_blob_gas = u128::try_from(self.max_fee_per_blob_gas.unwrap_or_default())
+            .map_err(|_| "Max fee per blob gas overflow")?;
+
         // Build the base transaction
         let mut builder = TxEnv::builder()
             .tx_type(Some(tx_type))
             .caller(sender)
-            .gas_limit(self.gas_limit.to::<u64>())
-            .nonce(self.nonce.to::<u64>())
+            .gas_limit(gas_limit)
+            .nonce(nonce)
             .value(self.value)
             .data(self.data.clone())
             .access_list(self.access_list.clone().unwrap_or_default())
             .blob_hashes(self.blob_versioned_hashes.clone().unwrap_or_default())
-            .max_fee_per_blob_gas(self.max_fee_per_blob_gas.unwrap_or_default().to::<u128>())
+            .max_fee_per_blob_gas(max_fee_per_blob_gas)
             .authorization_list_signed(
                 self.authorization_list
                     .clone()
@@ -400,43 +409,28 @@ impl Transaction {
 
         // Set chain ID if present
         if let Some(chain_id) = self.chain_id {
-            let chain_id = chain_id.to::<u64>();
+            let chain_id = u64::try_from(chain_id).map_err(|_| "Chain ID overflow")?;
             // 0 chain id is considered as no chain id
             if chain_id != 0 {
                 builder = builder.chain_id(Some(chain_id));
             }
         }
 
-        // Handle gas pricing based on transaction type
-        builder = match tx_type {
-            0 | 1 => {
-                // Legacy or EIP-2930 transaction
-                if let Some(gas_price) = self.gas_price {
-                    builder.gas_price(gas_price.to::<u128>())
-                } else {
-                    builder
-                }
+        if matches!(tx_type, 2..=4) {
+            if let Some(max_fee) = self.max_fee_per_gas {
+                let max_fee = u128::try_from(max_fee).map_err(|_| "Max fee per gas overflow")?;
+                builder = builder.gas_price(max_fee);
             }
-            2..=4 => {
-                // EIP-1559 or EIP-4844 transaction
-                let mut b = builder;
-                if let Some(max_fee) = self.max_fee_per_gas {
-                    b = b.gas_price(max_fee.to::<u128>());
-                }
-                if let Some(priority_fee) = self.max_priority_fee_per_gas {
-                    b = b.gas_priority_fee(Some(priority_fee.to::<u128>()));
-                }
-                b
+            if let Some(priority_fee) = self.max_priority_fee_per_gas {
+                let priority_fee = u128::try_from(priority_fee)
+                    .map_err(|_| "Max priority fee per gas overflow")?;
+                builder = builder.gas_priority_fee(Some(priority_fee));
             }
-            _ => {
-                // For unknown types, try to use gas_price if available
-                if let Some(gas_price) = self.gas_price {
-                    builder.gas_price(gas_price.to::<u128>())
-                } else {
-                    builder
-                }
-            }
-        };
+        } else if let Some(gas_price) = self.gas_price {
+            // Legacy and EIP-2930 transactions, plus the fallback for unknown types.
+            let gas_price = u128::try_from(gas_price).map_err(|_| "Gas price overflow")?;
+            builder = builder.gas_price(gas_price);
+        }
 
         builder
             .build()
@@ -525,12 +519,8 @@ mod test {
         }
     }
 
-    #[test]
-    fn test_transaction_conversion() {
-        use crate::blockchain::Transaction;
-        use primitives::{Bytes, U256};
-
-        let tx = Transaction {
+    fn valid_transaction() -> Transaction {
+        Transaction {
             transaction_type: Some(U256::from(0)),
             sender: Some(address!("0x1000000000000000000000000000000000000000")),
             data: Bytes::default(),
@@ -550,16 +540,81 @@ mod test {
             to: None,
             authorization_list: None,
             blob_versioned_hashes: None,
-        };
+        }
+    }
 
-        // Test conversion with dummy sender and to address
-        let tx_env = tx.to_tx_env().unwrap();
+    #[test]
+    fn test_transaction_conversion() {
+        let tx_env = valid_transaction().to_tx_env().unwrap();
 
         assert_eq!(tx_env.tx_type, 0);
         assert_eq!(tx_env.nonce, 0);
         assert_eq!(tx_env.gas_limit, 21000);
         assert_eq!(tx_env.gas_price, 1000000000);
         assert_eq!(tx_env.value, U256::from(1000));
+    }
+
+    #[test]
+    fn rejects_transaction_type_overflow() {
+        let mut tx = valid_transaction();
+        tx.transaction_type = Some(U256::from(u8::MAX) + U256::ONE);
+        assert_eq!(tx.to_tx_env().unwrap_err(), "Transaction type overflow");
+    }
+
+    #[test]
+    fn rejects_nonce_overflow() {
+        let mut tx = valid_transaction();
+        tx.nonce = U256::from(u64::MAX) + U256::ONE;
+        assert_eq!(tx.to_tx_env().unwrap_err(), "Nonce overflow");
+    }
+
+    #[test]
+    fn rejects_gas_limit_overflow() {
+        let mut tx = valid_transaction();
+        tx.gas_limit = U256::from(u64::MAX) + U256::ONE;
+        assert_eq!(tx.to_tx_env().unwrap_err(), "Gas limit overflow");
+    }
+
+    #[test]
+    fn rejects_chain_id_overflow() {
+        let mut tx = valid_transaction();
+        tx.chain_id = Some(U256::from(u64::MAX) + U256::ONE);
+        assert_eq!(tx.to_tx_env().unwrap_err(), "Chain ID overflow");
+    }
+
+    #[test]
+    fn rejects_gas_price_overflow() {
+        let mut tx = valid_transaction();
+        tx.gas_price = Some(U256::from(u128::MAX) + U256::ONE);
+        assert_eq!(tx.to_tx_env().unwrap_err(), "Gas price overflow");
+    }
+
+    #[test]
+    fn rejects_max_fee_per_gas_overflow() {
+        let mut tx = valid_transaction();
+        tx.transaction_type = Some(U256::from(2));
+        tx.gas_price = None;
+        tx.max_fee_per_gas = Some(U256::from(u128::MAX) + U256::ONE);
+        assert_eq!(tx.to_tx_env().unwrap_err(), "Max fee per gas overflow");
+    }
+
+    #[test]
+    fn rejects_max_priority_fee_per_gas_overflow() {
+        let mut tx = valid_transaction();
+        tx.transaction_type = Some(U256::from(2));
+        tx.gas_price = None;
+        tx.max_priority_fee_per_gas = Some(U256::from(u128::MAX) + U256::ONE);
+        assert_eq!(
+            tx.to_tx_env().unwrap_err(),
+            "Max priority fee per gas overflow"
+        );
+    }
+
+    #[test]
+    fn rejects_max_fee_per_blob_gas_overflow() {
+        let mut tx = valid_transaction();
+        tx.max_fee_per_blob_gas = Some(U256::from(u128::MAX) + U256::ONE);
+        assert_eq!(tx.to_tx_env().unwrap_err(), "Max fee per blob gas overflow");
     }
 
     const SAMPLE: &str = r#"
