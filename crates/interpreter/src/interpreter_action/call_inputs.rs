@@ -145,9 +145,11 @@ pub struct CallInputs {
     ///
     /// Previously `context.code_address`.
     pub bytecode_address: Address,
-    /// Known bytecode and its hash.
-    /// If None, bytecode will be loaded from the account at `bytecode_address`.
-    /// If Some((hash, bytecode)), the provided bytecode and hash will be used.
+    /// Hash and bytecode that the new frame executes.
+    ///
+    /// They are loaded by whoever creates the call, with an EIP-7702 delegation already
+    /// resolved, and the frame runs them as is: the account at `bytecode_address` is not
+    /// loaded again. Empty bytecode makes the call succeed without executing anything.
     pub known_bytecode: (B256, Bytecode),
     /// Target address, this account storage is going to be modified.
     ///

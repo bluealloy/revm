@@ -225,7 +225,7 @@ impl EthFrame<EthInterpreter> {
             })));
         }
 
-        // Get bytecode and hash - either from known_bytecode or load from account
+        // The caller already loaded the bytecode to run, see `CallInputs::known_bytecode`.
         let (bytecode_hash, bytecode) = inputs.known_bytecode.clone();
 
         // Returns success if bytecode is empty.
