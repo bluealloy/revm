@@ -264,9 +264,9 @@ impl Stack {
     /// Panics if `n` is 0.
     #[inline]
     #[must_use]
-    #[cfg_attr(debug_assertions, track_caller)]
+    #[track_caller]
     pub fn dup(&mut self, n: usize) -> bool {
-        assume!(n > 0, "attempted to dup 0");
+        assert!(n > 0, "attempted to dup 0");
         let len = self.len();
         if (len < n) | (len + 1 > STACK_LIMIT) {
             cold_path();
@@ -287,7 +287,7 @@ impl Stack {
     ///
     /// Panics if `n` is 0.
     #[inline(always)]
-    #[cfg_attr(debug_assertions, track_caller)]
+    #[track_caller]
     pub fn swap(&mut self, n: usize) -> bool {
         self.exchange(0, n)
     }
@@ -300,9 +300,9 @@ impl Stack {
     ///
     /// Panics if `m` is zero.
     #[inline]
-    #[cfg_attr(debug_assertions, track_caller)]
+    #[track_caller]
     pub fn exchange(&mut self, n: usize, m: usize) -> bool {
-        assume!(m > 0, "overlapping exchange");
+        assert!(m > 0, "overlapping exchange");
         let len = self.len();
         let n_m_index = n + m;
         if n_m_index >= len {
@@ -539,5 +539,26 @@ mod tests {
         // Test push to the full original or cloned stack should return StackOverflow
         assert!(!full_stack.push(U256::from(100)));
         assert!(!cloned_full.push(U256::from(100)));
+    }
+
+    #[test]
+    #[should_panic(expected = "attempted to dup 0")]
+    fn dup_zero_panics() {
+        let mut stack = Stack::new();
+        let _ = stack.dup(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "overlapping exchange")]
+    fn swap_zero_panics() {
+        let mut stack = Stack::new();
+        let _ = stack.swap(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "overlapping exchange")]
+    fn exchange_zero_panics() {
+        let mut stack = Stack::new();
+        let _ = stack.exchange(0, 0);
     }
 }
