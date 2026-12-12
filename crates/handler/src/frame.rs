@@ -58,19 +58,19 @@ impl<IT: InterpreterTypes> FrameTr for EthFrame<IT> {
     type FrameInit = FrameInit;
 }
 
-impl Default for EthFrame<EthInterpreter> {
+impl<EXT: Default> Default for EthFrame<EthInterpreter<EXT>> {
     fn default() -> Self {
-        Self::do_default(Interpreter::default())
+        Self::do_default(Interpreter::default_ext())
     }
 }
 
-impl EthFrame<EthInterpreter> {
+impl<EXT: Default> EthFrame<EthInterpreter<EXT>> {
     /// Creates an new invalid [`EthFrame`].
     pub fn invalid() -> Self {
         Self::do_default(Interpreter::invalid())
     }
 
-    fn do_default(interpreter: Interpreter<EthInterpreter>) -> Self {
+    fn do_default(interpreter: Interpreter<EthInterpreter<EXT>>) -> Self {
         Self {
             data: FrameData::Call(CallFrame {
                 return_memory_range: 0..0,
@@ -97,7 +97,7 @@ impl EthFrame<EthInterpreter> {
 /// Type alias for database errors from a context.
 pub type ContextTrDbError<CTX> = <<CTX as ContextTr>::Db as Database>::Error;
 
-impl EthFrame<EthInterpreter> {
+impl<EXT: Default> EthFrame<EthInterpreter<EXT>> {
     /// Clear and initialize a frame.
     #[expect(clippy::too_many_arguments)]
     #[inline(always)]
@@ -393,7 +393,7 @@ impl EthFrame<EthInterpreter> {
     }
 }
 
-impl EthFrame<EthInterpreter> {
+impl<EXT: Default> EthFrame<EthInterpreter<EXT>> {
     /// Processes the next interpreter action, either creating a new frame or returning a result.
     pub fn process_next_action<
         CTX: ContextTr,

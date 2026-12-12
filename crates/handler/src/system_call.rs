@@ -276,11 +276,12 @@ pub trait SystemCallEvmAsync: SystemCallEvm {
     }
 }
 
-impl<CTX, INSP, INST, PRECOMPILES> SystemCallEvm
-    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter>>
+impl<CTX, INSP, INST, PRECOMPILES, EXT> SystemCallEvm
+    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter<EXT>>>
 where
     CTX: ContextTr<Journal: JournalTr<State = EvmState>, Tx: SystemCallTx> + ContextSetters,
-    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter>,
+    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter<EXT>>,
+    EXT: Default,
     PRECOMPILES: PrecompileProvider<CTX, Output = InterpreterResult>,
 {
     fn system_call_one_with_caller(
@@ -301,11 +302,12 @@ where
 }
 
 #[cfg(feature = "asyncdb")]
-impl<CTX, INSP, INST, PRECOMPILES> SystemCallEvmAsync
-    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter>>
+impl<CTX, INSP, INST, PRECOMPILES, EXT> SystemCallEvmAsync
+    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter<EXT>>>
 where
     CTX: ContextTr<Journal: JournalTr<State = EvmState>, Tx: SystemCallTx> + ContextSetters,
-    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter>,
+    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter<EXT>>,
+    EXT: Default,
     PRECOMPILES: PrecompileProvider<CTX, Output = InterpreterResult>,
     Self: ExecuteEvm,
     <Self as ExecuteEvm>::ExecutionResult: Send,
@@ -351,12 +353,13 @@ where
     }
 }
 
-impl<CTX, INSP, INST, PRECOMPILES> SystemCallCommitEvm
-    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter>>
+impl<CTX, INSP, INST, PRECOMPILES, EXT> SystemCallCommitEvm
+    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter<EXT>>>
 where
     CTX: ContextTr<Journal: JournalTr<State = EvmState>, Db: DatabaseCommit, Tx: SystemCallTx>
         + ContextSetters,
-    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter>,
+    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter<EXT>>,
+    EXT: Default,
     PRECOMPILES: PrecompileProvider<CTX, Output = InterpreterResult>,
 {
     fn system_call_with_caller_commit(
