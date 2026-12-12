@@ -212,11 +212,12 @@ pub trait ExecuteEvmAsync: ExecuteEvm {
            + '_;
 }
 
-impl<CTX, INSP, INST, PRECOMPILES> ExecuteEvm
-    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter>>
+impl<CTX, INSP, INST, PRECOMPILES, EXT> ExecuteEvm
+    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter<EXT>>>
 where
     CTX: ContextTr<Journal: JournalTr<State = EvmState>> + ContextSetters,
-    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter>,
+    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter<EXT>>,
+    EXT: Default,
     PRECOMPILES: PrecompileProvider<CTX, Output = InterpreterResult>,
 {
     type ExecutionResult = ExecutionResult<HaltReason>;
@@ -258,11 +259,12 @@ where
 }
 
 #[cfg(feature = "asyncdb")]
-impl<CTX, INSP, INST, PRECOMPILES> ExecuteEvmAsync
-    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter>>
+impl<CTX, INSP, INST, PRECOMPILES, EXT> ExecuteEvmAsync
+    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter<EXT>>>
 where
     CTX: ContextTr<Journal: JournalTr<State = EvmState>> + ContextSetters,
-    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter>,
+    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter<EXT>>,
+    EXT: Default,
     PRECOMPILES: PrecompileProvider<CTX, Output = InterpreterResult>,
     ExecutionResult<HaltReason>: Send,
     EvmState: Send,
@@ -296,11 +298,12 @@ where
     }
 }
 
-impl<CTX, INSP, INST, PRECOMPILES> ExecuteCommitEvm
-    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter>>
+impl<CTX, INSP, INST, PRECOMPILES, EXT> ExecuteCommitEvm
+    for Evm<CTX, INSP, INST, PRECOMPILES, EthFrame<EthInterpreter<EXT>>>
 where
     CTX: ContextTr<Journal: JournalTr<State = EvmState>, Db: DatabaseCommit> + ContextSetters,
-    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter>,
+    INST: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter<EXT>>,
+    EXT: Default,
     PRECOMPILES: PrecompileProvider<CTX, Output = InterpreterResult>,
 {
     #[inline]

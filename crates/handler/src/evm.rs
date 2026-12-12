@@ -125,16 +125,17 @@ pub trait EvmTr {
     ) -> Result<Option<<Self::Frame as FrameTr>::FrameResult>, ContextDbError<Self::Context>>;
 }
 
-impl<CTX, INSP, I, P> EvmTr for Evm<CTX, INSP, I, P, EthFrame<EthInterpreter>>
+impl<CTX, INSP, I, P, EXT> EvmTr for Evm<CTX, INSP, I, P, EthFrame<EthInterpreter<EXT>>>
 where
     CTX: ContextTr,
-    I: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter>,
+    I: InstructionProvider<Context = CTX, InterpreterTypes = EthInterpreter<EXT>>,
+    EXT: Default,
     P: PrecompileProvider<CTX, Output = InterpreterResult>,
 {
     type Context = CTX;
     type Instructions = I;
     type Precompiles = P;
-    type Frame = EthFrame<EthInterpreter>;
+    type Frame = EthFrame<EthInterpreter<EXT>>;
 
     #[inline]
     fn all(
@@ -231,5 +232,89 @@ where
             .get()
             .return_result::<_, ContextDbError<Self::Context>>(&mut self.ctx, result)?;
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{instructions::EthInstructions, EthFrame, EthPrecompiles, ExecuteEvm, MainContext};
+    use context::{
+        result::{ExecutionResult, Output},
+        Context, Evm, TxEnv,
+    };
+    use database::InMemoryDB;
+    use interpreter::{interpreter::EthInterpreter, Instruction, InstructionResult};
+    use primitives::{address, hardfork::SpecId, Bytes, TxKind, U256};
+    use state::{AccountInfo, Bytecode};
+
+    /// Interpreter extension used by the test: counts how often [`INCREMENT`] ran in a frame.
+    #[derive(Debug, Default)]
+    struct Counter(u64);
+
+    type CounterInterpreter = EthInterpreter<Counter>;
+
+    /// Unassigned opcode that increments the [`Counter`] extension.
+    const INCREMENT: u8 = 0x0C;
+    /// Unassigned opcode that pushes the [`Counter`] value to the stack.
+    const LOAD: u8 = 0x0D;
+
+    #[test]
+    fn custom_interpreter_extension() {
+        let spec = SpecId::default();
+        let mut instructions =
+            EthInstructions::<CounterInterpreter, _>::new_mainnet_with_spec(spec);
+        instructions.insert_instruction(
+            INCREMENT,
+            Instruction::new(|ctx| {
+                ctx.interpreter.extend.0 += 1;
+                Ok(())
+            }),
+            1,
+        );
+        instructions.insert_instruction(
+            LOAD,
+            Instruction::new(|ctx| {
+                let value = U256::from(ctx.interpreter.extend.0);
+                if !ctx.interpreter.stack.push(value) {
+                    return Err(InstructionResult::StackOverflow);
+                }
+                Ok(())
+            }),
+            1,
+        );
+
+        // INCREMENT x3, LOAD, PUSH0, MSTORE, PUSH1 0x20, PUSH0, RETURN
+        let code = Bytes::from_static(&[
+            INCREMENT, INCREMENT, INCREMENT, LOAD, 0x5F, 0x52, 0x60, 0x20, 0x5F, 0xF3,
+        ]);
+        let target = address!("0x1000000000000000000000000000000000000000");
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            target,
+            AccountInfo::default().with_code(Bytecode::new_legacy(code)),
+        );
+
+        let ctx = Context::mainnet().with_db(db);
+        let mut evm: Evm<_, (), _, _, EthFrame<CounterInterpreter>> =
+            Evm::new(ctx, instructions, EthPrecompiles::new(spec));
+
+        // Frames are reused across transactions, the extension must start from its default
+        // value every time.
+        for nonce in 0..2 {
+            let tx = TxEnv::builder()
+                .kind(TxKind::Call(target))
+                .nonce(nonce)
+                .build()
+                .unwrap();
+            let result = evm.transact_one(tx).unwrap();
+            let ExecutionResult::Success {
+                output: Output::Call(output),
+                ..
+            } = result
+            else {
+                panic!("unexpected result: {result:?}");
+            };
+            assert_eq!(U256::from_be_slice(&output), U256::from(3));
+        }
     }
 }
