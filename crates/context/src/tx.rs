@@ -494,9 +494,11 @@ impl TxEnvBuilder {
                 Ok(_) => {}
                 Err(DeriveTxTypeError::MissingTargetForEip4844) => {
                     tx.kind = TxKind::Call(Address::default());
+                    tx.tx_type = TransactionType::Eip4844 as u8;
                 }
                 Err(DeriveTxTypeError::MissingTargetForEip7702) => {
                     tx.kind = TxKind::Call(Address::default());
+                    tx.tx_type = TransactionType::Eip7702 as u8;
                 }
                 Err(DeriveTxTypeError::MissingTargetForEip7873) => {
                     tx.kind = TxKind::Call(Address::default());
@@ -1007,6 +1009,70 @@ mod tests {
 
         assert_eq!(tx.tx_type, TransactionType::Eip7702);
         assert_eq!(tx.kind, TxKind::Call(Address::default()));
+    }
+
+    #[test]
+    fn test_tx_env_builder_build_fill_repaired_inferred_eip4844() {
+        let blob_hash = B256::from([5u8; 32]);
+
+        let tx_with_priority_fee = TxEnvBuilder::new()
+            .gas_priority_fee(Some(1))
+            .blob_hashes(vec![blob_hash])
+            .kind(TxKind::Create)
+            .build_fill();
+        assert_eq!(tx_with_priority_fee.kind, TxKind::Call(Address::default()));
+        assert_eq!(tx_with_priority_fee.tx_type, TransactionType::Eip4844);
+
+        let tx_without_priority_fee = TxEnvBuilder::new()
+            .blob_hashes(vec![blob_hash])
+            .kind(TxKind::Create)
+            .build_fill();
+        assert_eq!(
+            tx_without_priority_fee.kind,
+            TxKind::Call(Address::default())
+        );
+        assert_eq!(tx_without_priority_fee.tx_type, TransactionType::Eip4844);
+
+        let tx_with_access_list = TxEnvBuilder::new()
+            .access_list(AccessList(vec![AccessListItem {
+                address: Address::from([3u8; 20]),
+                storage_keys: vec![B256::from([4u8; 32])],
+            }]))
+            .blob_hashes(vec![blob_hash])
+            .kind(TxKind::Create)
+            .build_fill();
+        assert_eq!(tx_with_access_list.kind, TxKind::Call(Address::default()));
+        assert_eq!(tx_with_access_list.tx_type, TransactionType::Eip4844);
+    }
+
+    #[test]
+    fn test_tx_env_builder_build_fill_repaired_inferred_eip7702() {
+        let auth = RecoveredAuthorization::new_unchecked(
+            Authorization {
+                chain_id: U256::from(1),
+                nonce: 0,
+                address: Address::default(),
+            },
+            RecoveredAuthority::Valid(Address::default()),
+        );
+
+        let tx_with_priority_fee = TxEnvBuilder::new()
+            .gas_priority_fee(Some(1))
+            .authorization_list(vec![Either::Right(auth.clone())])
+            .kind(TxKind::Create)
+            .build_fill();
+        assert_eq!(tx_with_priority_fee.kind, TxKind::Call(Address::default()));
+        assert_eq!(tx_with_priority_fee.tx_type, TransactionType::Eip7702);
+
+        let tx_without_priority_fee = TxEnvBuilder::new()
+            .authorization_list(vec![Either::Right(auth)])
+            .kind(TxKind::Create)
+            .build_fill();
+        assert_eq!(
+            tx_without_priority_fee.kind,
+            TxKind::Call(Address::default())
+        );
+        assert_eq!(tx_without_priority_fee.tx_type, TransactionType::Eip7702);
     }
 
     #[test]
