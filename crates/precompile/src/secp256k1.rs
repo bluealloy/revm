@@ -25,6 +25,10 @@ use primitives::{alloy_primitives::B512, Bytes, B256};
 eth_precompile_fn!(ecrecover_precompile, ec_recover_run);
 
 /// `ecrecover` precompile, containing address and function to run.
+///
+/// [EIP-2](https://eips.ethereum.org/EIPS/eip-2#specification) requires low-S transaction
+/// signatures but deliberately allows `ecrecover` to accept high-S signatures. Callers that
+/// need to prevent this form of signature malleability must enforce low-S themselves.
 pub const ECRECOVER: Precompile = Precompile::new(
     PrecompileId::EcRec,
     crate::u64_to_address(1),
