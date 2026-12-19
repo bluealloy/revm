@@ -129,15 +129,17 @@ impl Gas {
     /// Returns the final amount of gas used by subtracting the refund from spent gas.
     #[inline]
     pub const fn used(&self) -> u64 {
+        let refunded = self.refunded();
         self.total_gas_spent()
-            .saturating_sub(self.refunded() as u64)
+            .saturating_sub(if refunded > 0 { refunded as u64 } else { 0 })
     }
 
     /// Returns the total amount of gas spent, minus the refunded gas.
     #[inline]
     pub const fn spent_sub_refunded(&self) -> u64 {
+        let refunded = self.tracker.refunded();
         self.total_gas_spent()
-            .saturating_sub(self.tracker.refunded() as u64)
+            .saturating_sub(if refunded > 0 { refunded as u64 } else { 0 })
     }
 
     /// Returns the amount of gas remaining.
@@ -245,8 +247,9 @@ impl Gas {
     pub fn set_final_refund(&mut self, max_refund_quotient: u64) {
         // EIP-8037: gas_used = total_gas_spent - reservoir (reservoir is unused state gas)
         let gas_used = self.total_gas_spent().saturating_sub(self.reservoir());
+        let refunded = self.refunded().max(0) as u64;
         self.tracker
-            .set_refunded((self.refunded() as u64).min(gas_used / max_refund_quotient) as i64);
+            .set_refunded(refunded.min(gas_used / max_refund_quotient) as i64);
     }
 
     /// Set a refund value. This overrides the current refund value.
@@ -495,5 +498,19 @@ mod tests {
 
         // Now any cost → OOG (both remaining and reservoir are 0)
         assert!(!gas.record_state_cost(1));
+    }
+
+    #[test]
+    fn test_negative_refund_clamped_to_zero() {
+        let mut gas = Gas::new(100_000);
+        assert!(gas.record_regular_cost(50_000));
+        gas.record_refund(-100);
+
+        assert_eq!(gas.used(), 50_000);
+        assert_eq!(gas.spent_sub_refunded(), 50_000);
+
+        gas.set_final_refund(5);
+        assert_eq!(gas.refunded(), 0);
+        assert_eq!(gas.used(), 50_000);
     }
 }
