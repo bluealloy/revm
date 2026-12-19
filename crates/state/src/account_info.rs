@@ -38,7 +38,7 @@ impl AccountId {
 /// The opt-in `account-ext` feature adds a shared, ThinArc-backed extension payload.
 /// Without it, the account layout and serialization have no extension field.
 #[derive(Clone, Debug, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct AccountInfo {
     /// Account balance.
     pub balance: U256,
@@ -66,6 +66,123 @@ pub struct AccountInfo {
     )]
     #[cfg(feature = "account-ext")]
     pub extension: AccountExtension,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for AccountInfo {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use core::fmt;
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+        use serde::Deserialize;
+
+        /// The journal format stores analyzed bytecode; RPC responses send raw bytes.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Code {
+            Analyzed(Bytecode),
+            Raw(primitives::Bytes),
+        }
+        /// `eth_getAccountInfo` sends the nonce as a quantity string.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Nonce {
+            Number(u64),
+            Quantity(String),
+        }
+
+        struct AccountInfoVisitor;
+
+        impl<'de> Visitor<'de> for AccountInfoVisitor {
+            type Value = AccountInfo;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("account information")
+            }
+
+            /// The journal layout: balance, nonce, code hash, code, extension.
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let balance = seq
+                    .next_element()?
+                    .ok_or_else(|| A::Error::invalid_length(0, &self))?;
+                let nonce = seq
+                    .next_element()?
+                    .ok_or_else(|| A::Error::invalid_length(1, &self))?;
+                let code_hash = seq
+                    .next_element()?
+                    .ok_or_else(|| A::Error::invalid_length(2, &self))?;
+                let code = seq
+                    .next_element()?
+                    .ok_or_else(|| A::Error::invalid_length(3, &self))?;
+                #[cfg(feature = "account-ext")]
+                let extension = seq.next_element()?.unwrap_or_default();
+                Ok(AccountInfo {
+                    balance,
+                    nonce,
+                    code_hash,
+                    account_id: None,
+                    code,
+                    #[cfg(feature = "account-ext")]
+                    extension,
+                })
+            }
+
+            /// A self-describing map: the journal layout, or an RPC response
+            /// carrying raw code and a quantity nonce.
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut balance = None;
+                let mut nonce = None;
+                let mut code_hash = None;
+                let mut code: Option<Option<Code>> = None;
+                #[cfg(feature = "account-ext")]
+                let mut extension = AccountExtension::default();
+                while let Some(field) = map.next_key::<String>()? {
+                    match field.as_str() {
+                        "balance" => balance = Some(map.next_value()?),
+                        "nonce" => nonce = Some(map.next_value::<Nonce>()?),
+                        "code_hash" | "codeHash" => code_hash = Some(map.next_value()?),
+                        "code" => code = Some(map.next_value()?),
+                        #[cfg(feature = "account-ext")]
+                        "extension" => extension = map.next_value()?,
+                        _ => {
+                            let _: serde::de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                let nonce = match nonce.ok_or_else(|| A::Error::missing_field("nonce"))? {
+                    Nonce::Number(nonce) => nonce,
+                    Nonce::Quantity(quantity) => {
+                        let digits = quantity.strip_prefix("0x").unwrap_or(&quantity);
+                        u64::from_str_radix(digits, 16).map_err(A::Error::custom)?
+                    }
+                };
+                let code = match code.flatten() {
+                    Some(Code::Analyzed(code)) => Some(code),
+                    Some(Code::Raw(bytes)) => Some(Bytecode::new_raw(bytes)),
+                    None => None,
+                };
+                let code_hash = match (code_hash, &code) {
+                    (Some(hash), _) => hash,
+                    (None, Some(code)) => code.hash_slow(),
+                    (None, None) => KECCAK_EMPTY,
+                };
+                Ok(AccountInfo {
+                    balance: balance.ok_or_else(|| A::Error::missing_field("balance"))?,
+                    nonce,
+                    code_hash,
+                    account_id: None,
+                    code,
+                    #[cfg(feature = "account-ext")]
+                    extension,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct(
+            "AccountInfo",
+            &["balance", "nonce", "code_hash", "code", "extension"],
+            AccountInfoVisitor,
+        )
+    }
 }
 
 impl Default for AccountInfo {
@@ -545,6 +662,48 @@ mod tests {
         assert_ne!(base.cmp(&extended), Ordering::Equal);
         assert!(base.is_empty());
         assert!(!extended.is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "serde")]
+    fn rpc_account_info_computes_the_code_hash() {
+        let code = primitives::Bytes::from_static(&[
+            0x60, 0x01, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3,
+        ]);
+        let info: AccountInfo = serde_json::from_value(serde_json::json!({
+            "balance": "0x10",
+            "nonce": "0x2",
+            "code": code,
+        }))
+        .unwrap();
+        assert_eq!(info.balance, U256::from(0x10));
+        assert_eq!(info.nonce, 2);
+        assert_eq!(info.code_hash, primitives::keccak256(&code));
+        assert_eq!(info.code.as_ref().unwrap().original_bytes(), code);
+
+        let named: AccountInfo = serde_json::from_value(serde_json::json!({
+            "balance": "0x0",
+            "nonce": 1,
+            "codeHash": B256::ZERO,
+        }))
+        .unwrap();
+        assert_eq!(named.code_hash, B256::ZERO);
+    }
+
+    #[test]
+    #[cfg(feature = "serde")]
+    fn analyzed_bytecode_still_round_trips() {
+        let info =
+            AccountInfo::from_bytecode(Bytecode::new_raw(primitives::Bytes::from_static(&[
+                0x60, 0x00,
+            ])));
+        let json = serde_json::to_string(&info).unwrap();
+        let decoded: AccountInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.code_hash, info.code_hash);
+        assert_eq!(
+            decoded.code.as_ref().unwrap().original_bytes(),
+            info.code.as_ref().unwrap().original_bytes()
+        );
     }
 
     #[test]
