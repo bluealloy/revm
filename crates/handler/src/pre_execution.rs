@@ -2,7 +2,7 @@
 //!
 //! They handle initial setup of the EVM, call loop and the final return of the EVM
 
-use crate::{EvmTr, PrecompileProvider};
+use crate::{instructions::InstructionProvider, EvmTr, PrecompileProvider};
 use bytecode::Bytecode;
 use context_interface::{
     journaled_state::{account::JournaledAccountTr, JournalCheckpoint, JournalTr},
@@ -22,12 +22,14 @@ pub fn load_accounts<
 >(
     evm: &mut EVM,
 ) -> Result<(), ERROR> {
-    let (context, precompiles) = evm.ctx_precompiles();
+    let (context, instructions, precompiles, _) = evm.all_mut();
 
     let gen_spec = context.cfg().spec();
     let spec = gen_spec.clone().into();
     // sets eth spec id in journal
     context.journal_mut().set_spec_id(spec);
+    // sets static gas costs of instructions
+    instructions.set_spec(spec);
     let precompiles_changed = precompiles.set_spec(gen_spec);
     let empty_warmed_precompiles = context.journal_mut().precompile_addresses().is_empty();
 
