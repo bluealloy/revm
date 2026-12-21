@@ -320,7 +320,7 @@ mod tests {
     use bytecode::opcode;
     use context::{
         result::{EVMError, ExecutionResult, HaltReason, InvalidTransaction, Output},
-        Context, ContextTr, TxEnv,
+        CfgEnv, Context, ContextTr, TxEnv,
     };
     use database::{CacheDB, EmptyDB};
     use primitives::{address, eip3860, eip7954, hardfork::SpecId, Bytes, TxKind, B256};
@@ -786,5 +786,39 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Gas used by a call to an empty account on a cfg moved from `from` to `to`, and on a
+    /// fresh `to` cfg.
+    fn call_gas_after_spec_change(from: SpecId, to: SpecId) -> (u64, u64) {
+        let tx = TxEnv::builder()
+            .caller(address!("0x0000000000000000000000000000000000000001"))
+            .kind(TxKind::Call(address!(
+                "0x0000000000000000000000000000000000000002"
+            )))
+            .gas_limit(100_000)
+            .build()
+            .unwrap();
+        let call_gas = |cfg: CfgEnv| {
+            Context::mainnet()
+                .with_cfg(cfg)
+                .with_db(CacheDB::<EmptyDB>::default())
+                .build_mainnet()
+                .transact(tx.clone())
+                .unwrap()
+                .result
+                .tx_gas_used()
+        };
+        let mut moved = CfgEnv::new_with_spec(from);
+        moved.set_spec_and_mainnet_gas_params(to);
+        (call_gas(moved), call_gas(CfgEnv::new_with_spec(to)))
+    }
+
+    #[test]
+    fn test_gas_after_spec_change_matches_fresh_cfg() {
+        let (moved, fresh) = call_gas_after_spec_change(SpecId::AMSTERDAM, SpecId::OSAKA);
+        assert_eq!(moved, fresh);
+        let (moved, fresh) = call_gas_after_spec_change(SpecId::OSAKA, SpecId::AMSTERDAM);
+        assert_eq!(moved, fresh);
     }
 }

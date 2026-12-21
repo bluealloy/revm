@@ -234,15 +234,23 @@ impl<SPEC> CfgEnv<SPEC> {
 
     /// Sets the spec for the `CfgEnv` and the gas params to the mainnet gas params.
     ///
-    /// Automatically enables EIP-8037, EIP-8024, and EIP-2780 for AMSTERDAM and later.
+    /// Turns EIP-8037, EIP-8024, and EIP-2780 on for AMSTERDAM and later. For an earlier
+    /// spec, clears them if the current spec is AMSTERDAM or later and keeps them otherwise,
+    /// so an opt-in from `with_enable_amsterdam_*` survives moves between earlier forks.
     pub fn with_spec_and_mainnet_gas_params<OSPEC: Into<SpecId> + Clone>(
         self,
         spec: OSPEC,
-    ) -> CfgEnv<OSPEC> {
+    ) -> CfgEnv<OSPEC>
+    where
+        SPEC: Into<SpecId> + Clone,
+    {
+        let was_amsterdam = self.spec.clone().into().is_enabled_in(SpecId::AMSTERDAM);
         let is_amsterdam = spec.clone().into().is_enabled_in(SpecId::AMSTERDAM);
-        let enable_amsterdam_eip8037 = self.enable_amsterdam_eip8037 || is_amsterdam;
-        let enable_amsterdam_eip2780 = self.enable_amsterdam_eip2780 || is_amsterdam;
-        let enable_amsterdam_eip8024 = self.enable_amsterdam_eip8024 || is_amsterdam;
+        // Before Amsterdam a set flag is an opt-in; from Amsterdam on it only reflects the spec.
+        let keep = |enabled: bool| (enabled && !was_amsterdam) || is_amsterdam;
+        let enable_amsterdam_eip8037 = keep(self.enable_amsterdam_eip8037);
+        let enable_amsterdam_eip2780 = keep(self.enable_amsterdam_eip2780);
+        let enable_amsterdam_eip8024 = keep(self.enable_amsterdam_eip8024);
         let mut cfg = self.with_spec_and_gas_params(spec.clone(), GasParams::new_spec(spec.into()));
         cfg.enable_amsterdam_eip8037 = enable_amsterdam_eip8037;
         cfg.enable_amsterdam_eip2780 = enable_amsterdam_eip2780;
@@ -428,17 +436,20 @@ impl<SPEC: Into<SpecId> + Clone> CfgEnv<SPEC> {
 
     /// Sets the spec for the `CfgEnv` and the gas params to the mainnet gas params.
     ///
-    /// Automatically enables EIP-8037, EIP-8024, and EIP-2780 for AMSTERDAM and later.
+    /// Turns EIP-8037, EIP-8024, and EIP-2780 on for AMSTERDAM and later. For an earlier
+    /// spec, clears them if the current spec is AMSTERDAM or later and keeps them otherwise,
+    /// so an opt-in from `with_enable_amsterdam_*` survives moves between earlier forks.
     #[inline]
     pub fn set_spec_and_mainnet_gas_params(&mut self, spec: SPEC) {
+        let was_amsterdam = self.spec.clone().into().is_enabled_in(SpecId::AMSTERDAM);
+        let is_amsterdam = spec.clone().into().is_enabled_in(SpecId::AMSTERDAM);
         self.spec = spec.clone();
-        self.set_gas_params(GasParams::new_spec(spec.clone().into()));
-        // EIP-8037/EIP-8024/EIP-2780: Enable for AMSTERDAM and later
-        if spec.into().is_enabled_in(SpecId::AMSTERDAM) {
-            self.enable_amsterdam_eip8037 = true;
-            self.enable_amsterdam_eip2780 = true;
-            self.enable_amsterdam_eip8024 = true;
-        }
+        self.set_gas_params(GasParams::new_spec(spec.into()));
+        // Before Amsterdam a set flag is an opt-in; from Amsterdam on it only reflects the spec.
+        let keep = |enabled: bool| (enabled && !was_amsterdam) || is_amsterdam;
+        self.enable_amsterdam_eip8037 = keep(self.enable_amsterdam_eip8037);
+        self.enable_amsterdam_eip2780 = keep(self.enable_amsterdam_eip2780);
+        self.enable_amsterdam_eip8024 = keep(self.enable_amsterdam_eip8024);
     }
 }
 
@@ -672,6 +683,42 @@ mod test {
         assert!(cfg.is_amsterdam_eip8024_enabled());
         let cfg = CfgEnv::new_with_spec(SpecId::OSAKA)
             .with_spec_and_mainnet_gas_params(SpecId::AMSTERDAM);
+        assert!(cfg.is_amsterdam_eip8024_enabled());
+    }
+
+    #[test]
+    fn amsterdam_flags_follow_mainnet_spec_setters_across_amsterdam() {
+        // Downgrade: the flags Amsterdam turned on must not leak into Osaka.
+        let mut cfg = CfgEnv::new_with_spec(SpecId::AMSTERDAM);
+        cfg.set_spec_and_mainnet_gas_params(SpecId::OSAKA);
+        assert!(!cfg.is_amsterdam_eip8037_enabled());
+        assert!(!cfg.is_amsterdam_eip2780_enabled());
+        assert!(!cfg.is_amsterdam_eip8024_enabled());
+        assert_eq!(cfg, CfgEnv::new_with_spec(SpecId::OSAKA));
+        let cfg = CfgEnv::new_with_spec(SpecId::AMSTERDAM)
+            .with_spec_and_mainnet_gas_params(SpecId::OSAKA);
+        assert_eq!(cfg, CfgEnv::new_with_spec(SpecId::OSAKA));
+
+        // Upgrade: the setters still turn the flags on.
+        let mut cfg = CfgEnv::new_with_spec(SpecId::OSAKA);
+        cfg.set_spec_and_mainnet_gas_params(SpecId::AMSTERDAM);
+        assert_eq!(cfg, CfgEnv::new_with_spec(SpecId::AMSTERDAM));
+        let cfg = CfgEnv::new_with_spec(SpecId::OSAKA)
+            .with_spec_and_mainnet_gas_params(SpecId::AMSTERDAM);
+        assert_eq!(cfg, CfgEnv::new_with_spec(SpecId::AMSTERDAM));
+
+        // An opt-in on a fork before Amsterdam survives a move to another such fork.
+        let mut cfg = CfgEnv::new_with_spec(SpecId::OSAKA)
+            .with_enable_amsterdam_eip8037(true)
+            .with_enable_amsterdam_eip2780(true)
+            .with_enable_amsterdam_eip8024(true);
+        cfg.set_spec_and_mainnet_gas_params(SpecId::PRAGUE);
+        assert!(cfg.is_amsterdam_eip8037_enabled());
+        assert!(cfg.is_amsterdam_eip2780_enabled());
+        assert!(cfg.is_amsterdam_eip8024_enabled());
+        let cfg = cfg.with_spec_and_mainnet_gas_params(SpecId::OSAKA);
+        assert!(cfg.is_amsterdam_eip8037_enabled());
+        assert!(cfg.is_amsterdam_eip2780_enabled());
         assert!(cfg.is_amsterdam_eip8024_enabled());
     }
 
