@@ -209,4 +209,48 @@ mod test {
             StorageValue::from(1)
         );
     }
+
+    #[test]
+    fn static_gas_follows_spec_changed_after_build() {
+        use bytecode::opcode::{EXTCODESIZE, POP, SLOAD, STOP};
+        use context::CfgEnv;
+
+        // EXTCODESIZE and SLOAD have different static gas in each pair of specs.
+        let code = Bytecode::new_legacy(
+            [PUSH1, 0x42, EXTCODESIZE, POP, PUSH1, 0x43, SLOAD, POP, STOP].into(),
+        );
+        let gas_used = |built: SpecId, run: SpecId| {
+            let mut evm = Context::mainnet()
+                .with_cfg(CfgEnv::new_with_spec(built))
+                .with_db(BenchmarkDB::new_bytecode(code.clone()))
+                .build_mainnet();
+            evm.ctx.modify_cfg(|cfg| *cfg = CfgEnv::new_with_spec(run));
+            let result = evm
+                .transact(
+                    TxEnv::builder()
+                        .caller(EEADDRESS)
+                        .kind(TxKind::Call(FFADDRESS))
+                        .gas_limit(100_000)
+                        .build()
+                        .unwrap(),
+                )
+                .unwrap()
+                .result;
+            assert!(result.is_success(), "{built:?} -> {run:?}: {result:?}");
+            result.tx_gas_used()
+        };
+
+        for (built, run) in [
+            (SpecId::OSAKA, SpecId::AMSTERDAM),
+            (SpecId::AMSTERDAM, SpecId::OSAKA),
+            (SpecId::HOMESTEAD, SpecId::BERLIN),
+            (SpecId::BERLIN, SpecId::HOMESTEAD),
+        ] {
+            assert_eq!(
+                gas_used(built, run),
+                gas_used(run, run),
+                "built at {built:?}, run at {run:?}"
+            );
+        }
+    }
 }

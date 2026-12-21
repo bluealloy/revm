@@ -19,12 +19,27 @@ pub trait InstructionProvider {
 
     /// Returns the gas table for static gas costs.
     fn gas_table(&self) -> &GasTable;
+
+    /// Sets the spec that the static gas costs follow.
+    ///
+    /// Called by `load_accounts` before each transaction (not for system calls) with the spec
+    /// of the configuration, so the costs stay in sync when the spec changes after the EVM is
+    /// built.
+    ///
+    /// The default implementation does nothing.
+    #[inline]
+    fn set_spec(&mut self, spec: SpecId) {
+        let _ = spec;
+    }
 }
 
 /// Ethereum instruction contains list of mainnet instructions that is used for Interpreter execution.
 #[derive(Debug)]
 pub struct EthInstructions<WIRE: InterpreterTypes, HOST: ?Sized> {
     /// Spec that is used to set gas costs for instructions.
+    ///
+    /// [`InstructionProvider::set_spec`] reads it as the mainnet spec that the gas table is
+    /// based on, so changing it without changing the gas table breaks that re-sync.
     pub spec: SpecId,
     inner: Box<EthInstructionsInner<WIRE, HOST>>,
 }
@@ -153,5 +168,61 @@ where
     #[inline]
     fn gas_table(&self) -> &GasTable {
         self.gas_table()
+    }
+
+    /// Moves every static gas cost that still equals its mainnet value at the old spec to its
+    /// mainnet value at the new spec. Costs set to another value, through
+    /// [`EthInstructions::insert_gas`], [`EthInstructions::insert_instruction`],
+    /// [`EthInstructions::gas_table_mut`] or a custom table, are kept.
+    #[inline]
+    fn set_spec(&mut self, spec: SpecId) {
+        if spec == self.spec {
+            return;
+        }
+        let old_table = gas_table_spec(self.spec);
+        let new_table = gas_table_spec(spec);
+        for ((gas, old), new) in self
+            .inner
+            .gas_table
+            .iter_mut()
+            .zip(old_table)
+            .zip(new_table)
+        {
+            if *gas == old {
+                *gas = new;
+            }
+        }
+        self.spec = spec;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MainnetContext;
+    use bytecode::opcode::{EXTCODESIZE, SLOAD};
+    use database::EmptyDB;
+    use interpreter::interpreter::EthInterpreter;
+
+    #[test]
+    fn set_spec_keeps_custom_gas() {
+        // 0x0C is not assigned to any opcode.
+        const CUSTOM: u8 = 0x0C;
+        let mut instructions =
+            EthInstructions::<EthInterpreter, MainnetContext<EmptyDB>>::new_mainnet_with_spec(
+                SpecId::HOMESTEAD,
+            );
+        instructions.insert_gas(CUSTOM, 7);
+        instructions.insert_gas(EXTCODESIZE, 1);
+
+        instructions.set_spec(SpecId::BERLIN);
+        let berlin = gas_table_spec(SpecId::BERLIN);
+        assert_eq!(instructions.spec, SpecId::BERLIN);
+        assert_eq!(
+            instructions.gas_table()[SLOAD as usize],
+            berlin[SLOAD as usize]
+        );
+        assert_eq!(instructions.gas_table()[CUSTOM as usize], 7);
+        assert_eq!(instructions.gas_table()[EXTCODESIZE as usize], 1);
     }
 }
