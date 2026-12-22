@@ -787,4 +787,188 @@ mod tests {
             })
         ));
     }
+
+    /// Init code that deploys `runtime` as the contract bytecode.
+    fn init_code_returning(runtime: &[u8]) -> Bytes {
+        assert!(runtime.len() < 256);
+        let len = runtime.len() as u8;
+        let mut code = vec![
+            opcode::PUSH1,
+            len,
+            opcode::PUSH1,
+            12,
+            opcode::PUSH1,
+            0,
+            opcode::CODECOPY,
+            opcode::PUSH1,
+            len,
+            opcode::PUSH1,
+            0,
+            opcode::RETURN,
+        ];
+        code.extend_from_slice(runtime);
+        code.into()
+    }
+
+    /// Pre-Cancun SELFDESTRUCT deletes the account at the end of the transaction, but a later
+    /// transaction in the same journal batch can resurrect the address. Committing the batched
+    /// journal must keep the resurrected account: `SelfDestructed` is a global flag and would
+    /// otherwise wipe the later create / value transfer.
+    #[test]
+    fn batched_selfdestruct_then_resurrection_survives_commit() {
+        use database::Database;
+        use database_interface::DatabaseCommit;
+        use primitives::U256;
+
+        let caller = address!("0x0000000000000000000000000000000000100000");
+        let mut db = CacheDB::<EmptyDB>::default();
+        db.insert_account_info(
+            caller,
+            AccountInfo::new(
+                U256::from(10).pow(U256::from(18)),
+                0,
+                B256::ZERO,
+                Bytecode::new(),
+            ),
+        );
+
+        let runtime = [opcode::PUSH2, 0xFF, 0xFF, opcode::SELFDESTRUCT];
+        let mut evm = Context::mainnet()
+            .modify_cfg_chained(|cfg| {
+                cfg.set_spec_and_mainnet_gas_params(SpecId::BERLIN);
+                cfg.disable_nonce_check = true;
+            })
+            .with_db(db)
+            .build_mainnet();
+
+        let deploy = evm
+            .transact_one(
+                TxEnv::builder()
+                    .caller(caller)
+                    .kind(TxKind::Create)
+                    .data(init_code_returning(&runtime))
+                    .gas_limit(1_000_000)
+                    .nonce(0)
+                    .build()
+                    .unwrap(),
+            )
+            .expect("deploy");
+        let created = deploy.created_address().expect("created address");
+
+        evm.transact_one(
+            TxEnv::builder()
+                .caller(caller)
+                .kind(TxKind::Call(created))
+                .gas_limit(1_000_000)
+                .nonce(1)
+                .build()
+                .unwrap(),
+        )
+        .expect("selfdestruct");
+
+        // Recreate the same CREATE address by restoring the caller nonce.
+        evm.ctx
+            .journal_mut()
+            .state
+            .get_mut(&caller)
+            .unwrap()
+            .info
+            .nonce = 0;
+
+        evm.transact_one(
+            TxEnv::builder()
+                .caller(caller)
+                .kind(TxKind::Create)
+                .data(init_code_returning(&[opcode::STOP]))
+                .gas_limit(1_000_000)
+                .nonce(0)
+                .build()
+                .unwrap(),
+        )
+        .expect("recreate");
+
+        let state = evm.finalize();
+        evm.db_mut().commit(state);
+
+        let info = evm
+            .db_mut()
+            .basic(created)
+            .expect("db read")
+            .expect("recreated contract must exist after batched commit");
+        assert_eq!(info.nonce, 1);
+        assert!(!info.is_empty_code_hash());
+    }
+
+    /// A value transfer to an address destroyed earlier in the same journal batch must persist.
+    #[test]
+    fn batched_selfdestruct_then_transfer_survives_commit() {
+        use database::Database;
+        use database_interface::DatabaseCommit;
+        use primitives::U256;
+
+        let caller = address!("0x0000000000000000000000000000000000100000");
+        let mut db = CacheDB::<EmptyDB>::default();
+        db.insert_account_info(
+            caller,
+            AccountInfo::new(
+                U256::from(10).pow(U256::from(18)),
+                0,
+                B256::ZERO,
+                Bytecode::new(),
+            ),
+        );
+
+        let runtime = [opcode::PUSH2, 0xFF, 0xFF, opcode::SELFDESTRUCT];
+        let mut evm = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.set_spec_and_mainnet_gas_params(SpecId::BERLIN))
+            .with_db(db)
+            .build_mainnet();
+
+        let deploy = evm
+            .transact_one(
+                TxEnv::builder()
+                    .caller(caller)
+                    .kind(TxKind::Create)
+                    .data(init_code_returning(&runtime))
+                    .gas_limit(1_000_000)
+                    .nonce(0)
+                    .build()
+                    .unwrap(),
+            )
+            .expect("deploy");
+        let created = deploy.created_address().expect("created address");
+
+        evm.transact_one(
+            TxEnv::builder()
+                .caller(caller)
+                .kind(TxKind::Call(created))
+                .gas_limit(1_000_000)
+                .nonce(1)
+                .build()
+                .unwrap(),
+        )
+        .expect("selfdestruct");
+
+        evm.transact_one(
+            TxEnv::builder()
+                .caller(caller)
+                .kind(TxKind::Call(created))
+                .value(U256::from(1))
+                .gas_limit(1_000_000)
+                .nonce(2)
+                .build()
+                .unwrap(),
+        )
+        .expect("transfer");
+
+        let state = evm.finalize();
+        evm.db_mut().commit(state);
+
+        let info = evm
+            .db_mut()
+            .basic(created)
+            .expect("db read")
+            .expect("resurrected account must exist after batched commit");
+        assert_eq!(info.balance, U256::from(1));
+    }
 }
