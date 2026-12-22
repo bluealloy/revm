@@ -224,6 +224,25 @@ impl<ENTRY: JournalEntryTr> JournalInner<ENTRY> {
 
         let mut state = mem::take(state);
 
+        // `SelfDestructed` is a global flag that survives across transactions so a
+        // later commit can delete the account. If a subsequent transaction in the
+        // same journal batch resurrected the address (CREATE or a value transfer),
+        // the account is live again: drop the destroy flag so commit keeps it.
+        // `Created` is set when it was not already present so storage stays wiped
+        // and is not reloaded from the database.
+        //
+        // Same-transaction destruction is left untouched: `SelfDestructedLocal`
+        // means the last transaction destroyed the account, which must still be
+        // applied even if the account is non-empty (pre-EIP-8246).
+        for acc in state.values_mut() {
+            if acc.is_selfdestructed() && !acc.is_selfdestructed_locally() && !acc.is_empty() {
+                acc.unmark_selfdestruct();
+                if !acc.is_created() {
+                    acc.mark_created();
+                }
+            }
+        }
+
         // Pre-EIP-161 normalization: adjust empty touched accounts so the database
         // layer can always apply post-EIP-161 commit semantics (destroy empty touched
         // accounts). For pre-Spurious Dragon blocks, we prevent destruction by either
