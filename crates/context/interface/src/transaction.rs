@@ -115,7 +115,8 @@ pub trait Transaction {
     /// See EIP-4844:
     /// <https://github.com/ethereum/EIPs/blob/master/EIPS/eip-4844.md#execution-layer-validation>
     fn calc_max_data_fee(&self) -> U256 {
-        U256::from((self.total_blob_gas() as u128).saturating_mul(self.max_fee_per_blob_gas()))
+        // u64 * u128 always fits in U256
+        U256::from(self.total_blob_gas()) * U256::from(self.max_fee_per_blob_gas())
     }
 
     /// Returns length of the authorization list.
@@ -195,7 +196,7 @@ pub trait Transaction {
     }
 
     /// Returns the effective balance that is going to be spent that depends on base_fee
-    /// Multiplication for gas are done in u128 type (saturated) and value is added as U256 type.
+    /// Multiplication for gas is done in u128 type (checked). Blob fee and value are added as U256 type.
     ///
     /// It is calculated as `tx.effective_gas_price * tx.gas_limit + tx.value`. Additionally adding
     /// `blob_price * tx.total_blob_gas` blob fee if transaction is EIP-4844.
@@ -221,9 +222,10 @@ pub trait Transaction {
 
         // add blob fee
         if self.tx_type() == TransactionType::Eip4844 {
-            let blob_gas = self.total_blob_gas() as u128;
+            // u64 * u128 always fits in U256
+            let data_fee = U256::from(self.total_blob_gas()) * U256::from(blob_price);
             effective_balance_spending = effective_balance_spending
-                .checked_add(U256::from(blob_price.saturating_mul(blob_gas)))
+                .checked_add(data_fee)
                 .ok_or(InvalidTransaction::OverflowPaymentInTransaction)?;
         }
 

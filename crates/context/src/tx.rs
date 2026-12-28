@@ -1201,4 +1201,25 @@ mod tests {
             effective_gas_setup(TransactionType::Eip7702, 120, Some(10))
         );
     }
+
+    #[test]
+    fn test_blob_fee_does_not_saturate() {
+        let price = 1u128 << 127;
+        let tx = TxEnv::builder()
+            .tx_type(Some(TransactionType::Eip4844 as u8))
+            .gas_limit(21_000)
+            .gas_price(0)
+            .gas_priority_fee(Some(0))
+            .blob_hashes(vec![B256::ZERO])
+            .max_fee_per_blob_gas(price)
+            .build()
+            .unwrap();
+        let blob_fee = U256::from(tx.total_blob_gas()) * U256::from(price);
+        assert!(blob_fee > U256::from(u128::MAX));
+
+        assert_eq!(tx.max_balance_spending(), Ok(blob_fee));
+        assert_eq!(tx.effective_balance_spending(0, price), Ok(blob_fee));
+        assert!(tx.ensure_enough_balance(U256::from(u128::MAX)).is_err());
+        assert!(tx.ensure_enough_balance(blob_fee).is_ok());
+    }
 }
