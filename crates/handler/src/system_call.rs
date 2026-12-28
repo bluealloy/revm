@@ -434,4 +434,118 @@ mod tests {
             output.state
         );
     }
+
+    #[test]
+    fn test_system_call_selfdestruct_same_caller_post_cancun() {
+        let contract = address!("0x0000000000000000000000000000000000001000");
+        let beneficiary = address!("0x000000000000000000000000000000000000beef");
+        // PUSH2 0xbeef SELFDESTRUCT
+        let code = Bytecode::new_raw(bytes!("61beefff"));
+
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            contract,
+            AccountInfo {
+                balance: U256::from(5),
+                code_hash: code.hash_slow(),
+                code: Some(code),
+                ..Default::default()
+            },
+        );
+
+        {
+            let mut evm = Context::mainnet().with_db(&mut db).build_mainnet();
+            let result = evm
+                .system_call_with_caller_commit(contract, contract, Bytes::new())
+                .unwrap();
+            assert!(result.is_success());
+        }
+
+        let contract_balance = db
+            .cache
+            .accounts
+            .get(&contract)
+            .map(|acc| acc.info.balance)
+            .unwrap_or_default();
+        let beneficiary_balance = db
+            .cache
+            .accounts
+            .get(&beneficiary)
+            .map(|acc| acc.info.balance)
+            .unwrap_or_default();
+        assert_eq!(contract_balance, U256::ZERO);
+        assert!(!db.cache.accounts[&contract].info.is_empty());
+        assert_eq!(beneficiary_balance, U256::from(5));
+    }
+
+    #[test]
+    fn test_system_call_selfdestruct_same_caller_pre_cancun() {
+        use primitives::hardfork::SpecId;
+
+        let contract = address!("0x0000000000000000000000000000000000001000");
+        let beneficiary = address!("0x000000000000000000000000000000000000beef");
+
+        // Case 1: selfdestruct to different beneficiary (balance transferred & contract destroyed).
+        let code_other = Bytecode::new_raw(bytes!("61beefff"));
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            contract,
+            AccountInfo {
+                balance: U256::from(5),
+                code_hash: code_other.hash_slow(),
+                code: Some(code_other),
+                ..Default::default()
+            },
+        );
+        {
+            let mut evm = Context::mainnet()
+                .modify_cfg_chained(|c| c.set_spec_and_mainnet_gas_params(SpecId::SHANGHAI))
+                .with_db(&mut db)
+                .build_mainnet();
+            let result = evm
+                .system_call_with_caller_commit(contract, contract, Bytes::new())
+                .unwrap();
+            assert!(result.is_success());
+        }
+        assert_eq!(
+            db.cache.accounts.get(&contract).map(|a| a.info.balance),
+            Some(U256::ZERO)
+        );
+        assert!(db.cache.accounts[&contract].info.is_empty());
+        assert_eq!(
+            db.cache.accounts.get(&beneficiary).map(|a| a.info.balance),
+            Some(U256::from(5))
+        );
+
+        // Case 2: selfdestruct to self (balance burned & contract destroyed).
+        // ADDRESS SELFDESTRUCT
+        let code_self = Bytecode::new_raw(bytes!("30ff"));
+        for initial_balance in [0u64, 5u64] {
+            let mut db = InMemoryDB::default();
+            db.insert_account_info(
+                contract,
+                AccountInfo {
+                    balance: U256::from(initial_balance),
+                    code_hash: code_self.hash_slow(),
+                    code: Some(code_self.clone()),
+                    ..Default::default()
+                },
+            );
+            {
+                let mut evm = Context::mainnet()
+                    .modify_cfg_chained(|c| c.set_spec_and_mainnet_gas_params(SpecId::SHANGHAI))
+                    .with_db(&mut db)
+                    .build_mainnet();
+                let result = evm
+                    .system_call_with_caller_commit(contract, contract, Bytes::new())
+                    .unwrap();
+                assert!(result.is_success());
+            }
+            assert_eq!(
+                db.cache.accounts.get(&contract).map(|a| a.info.balance),
+                Some(U256::ZERO)
+            );
+            assert!(db.cache.accounts[&contract].info.is_empty());
+        }
+    }
 }

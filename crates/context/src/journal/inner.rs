@@ -689,6 +689,8 @@ impl<ENTRY: JournalEntryTr> JournalInner<ENTRY> {
 
         // EIP-6780 (Cancun hard-fork): selfdestruct only if contract is created in the same tx
         let journal_entry = if acc.is_created_locally() || !is_cancun_enabled {
+            Self::touch_account(&mut self.journal, address, acc);
+
             // EIP-8246: Track first self-destruction so the account can be cleared (code, storage
             // and nonce) while preserving its balance at finalization.
             // Only track when account is actually destroyed and delayed clearing is not disabled.
@@ -726,6 +728,9 @@ impl<ENTRY: JournalEntryTr> JournalInner<ENTRY> {
                 had_balance,
             ))
         } else if address != target {
+            if !balance.is_zero() {
+                Self::touch_account(&mut self.journal, address, acc);
+            }
             acc.info.balance = U256::ZERO;
             // EIP-7708: emit appropriate log for selfdestruct
             // Transfer log for balance transferred to different address
@@ -1228,5 +1233,82 @@ mod tests {
         let state_load = result.unwrap();
         assert!(!state_load.is_cold); // Should be warm
         assert_eq!(state_load.data, U256::ZERO); // Empty slot
+    }
+
+    #[test]
+    fn test_selfdestruct_touches_source_and_reverts() {
+        let source = address!("0000000000000000000000000000000000001000");
+        let target = address!("000000000000000000000000000000000000beef");
+        let code = Bytecode::new_raw(primitives::bytes!("61beefff"));
+        let make_account = |balance| {
+            Account::from(AccountInfo {
+                balance: U256::from(balance),
+                code_hash: code.hash_slow(),
+                code: Some(code.clone()),
+                ..Default::default()
+            })
+        };
+        let mut db = EmptyDB::new();
+
+        // 1. Post-Cancun, target != source, non-zero balance: source is touched and reverted cleanly.
+        let mut journal = JournalInner::<JournalEntry>::new();
+        journal.set_spec_id(SpecId::CANCUN);
+        journal.state.insert(source, make_account(5));
+        let cp = journal.checkpoint();
+        journal
+            .selfdestruct(&mut db, source, target, false)
+            .unwrap();
+        assert!(journal.state[&source].is_touched());
+        assert_eq!(journal.state[&source].info.balance, U256::ZERO);
+        assert_eq!(journal.state[&target].info.balance, U256::from(5));
+        assert!(matches!(
+            journal.journal.last(),
+            Some(JournalEntry::BalanceTransfer { .. })
+        ));
+        journal.checkpoint_revert(cp);
+        assert!(!journal.state[&source].is_touched());
+        assert!(!journal.state[&target].is_touched());
+        assert_eq!(journal.state[&source].info.balance, U256::from(5));
+        assert_eq!(journal.state[&target].info.balance, U256::ZERO);
+        assert!(journal.journal.is_empty());
+
+        // 2. Post-Cancun, target != source, zero balance: source stays untouched.
+        let mut journal = JournalInner::<JournalEntry>::new();
+        journal.set_spec_id(SpecId::CANCUN);
+        journal.state.insert(source, make_account(0));
+        journal
+            .selfdestruct(&mut db, source, target, false)
+            .unwrap();
+        assert!(!journal.state[&source].is_touched());
+        assert!(journal.state[&target].is_touched());
+
+        // 3. Post-Cancun, target == source, non-zero balance: no state change, source untouched.
+        let mut journal = JournalInner::<JournalEntry>::new();
+        journal.set_spec_id(SpecId::CANCUN);
+        journal.state.insert(source, make_account(5));
+        journal
+            .selfdestruct(&mut db, source, source, false)
+            .unwrap();
+        assert!(!journal.state[&source].is_touched());
+        assert_eq!(journal.state[&source].info.balance, U256::from(5));
+
+        // 4. Pre-Cancun, target == source, zero balance: destroyed account is touched and reverted cleanly.
+        let mut journal = JournalInner::<JournalEntry>::new();
+        journal.set_spec_id(SpecId::SHANGHAI);
+        journal.state.insert(source, make_account(0));
+        let cp = journal.checkpoint();
+        journal
+            .selfdestruct(&mut db, source, source, false)
+            .unwrap();
+        assert!(journal.state[&source].is_touched());
+        assert!(journal.state[&source].is_selfdestructed());
+        assert!(matches!(
+            journal.journal.last(),
+            Some(JournalEntry::AccountDestroyed { .. })
+        ));
+        journal.checkpoint_revert(cp);
+        assert!(!journal.state[&source].is_touched());
+        assert!(!journal.state[&source].is_selfdestructed());
+        assert!(journal.journal.is_empty());
     }
 }
