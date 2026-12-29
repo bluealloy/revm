@@ -12,7 +12,9 @@ use context_interface::{
 };
 use core::cmp::Ordering;
 use interpreter::GasTracker;
-use primitives::{hardfork::SpecId, Address, AddressMap, HashSet, StorageKey, TxKind, U256};
+use primitives::{
+    hardfork::SpecId, Address, AddressMap, AddressSet, HashSet, StorageKey, TxKind, U256,
+};
 use state::AccountInfo;
 
 /// Loads and warms accounts for execution, including precompiles and access list.
@@ -62,6 +64,22 @@ pub fn load_accounts<
     }
 
     Ok(())
+}
+
+/// Makes the precompiles cold, as they have to be at the start of a system call.
+///
+/// The journal keeps the precompiles warm between transactions. System calls skip
+/// [`load_accounts`], so without this they would see cold precompiles before the first transaction
+/// and warm ones after it.
+///
+/// The next transaction warms the precompiles again, as [`load_accounts`] does that whenever the
+/// journal has none.
+#[inline]
+pub fn reset_warm_precompiles<CTX: ContextTr>(context: &mut CTX) {
+    let journal = context.journal_mut();
+    if !journal.precompile_addresses().is_empty() {
+        journal.warm_precompiles(&AddressSet::default());
+    }
 }
 
 /// Validates caller account nonce and code according to EIP-3607.

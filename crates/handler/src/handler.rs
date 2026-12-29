@@ -117,6 +117,9 @@ pub trait Handler {
     ///
     /// State changs can be obtained by calling [`JournalTr::finalize`] method from the [`EvmTr::Context`].
     ///
+    /// Precompiles are cold in every system call, no matter if a transaction was executed before it
+    /// (See [`pre_execution::reset_warm_precompiles`]).
+    ///
     /// # Error handling
     ///
     /// By design system call should not fail and should always succeed.
@@ -127,6 +130,7 @@ pub trait Handler {
         &mut self,
         evm: &mut Self::Evm,
     ) -> Result<ExecutionResult<Self::HaltReason>, Self::Error> {
+        pre_execution::reset_warm_precompiles(evm.ctx());
         // dummy values that are not used.
         let init_and_floor_gas = InitialAndFloorGas::new(0, 0);
         let mut gas = self.tx_gas(evm, &init_and_floor_gas);
