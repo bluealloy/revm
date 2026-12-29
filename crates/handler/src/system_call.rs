@@ -434,4 +434,48 @@ mod tests {
             output.state
         );
     }
+
+    /// Precompiles are cold in every system call, and a transaction that follows a system call
+    /// still starts with warm precompiles.
+    ///
+    /// See <https://github.com/bluealloy/revm/issues/4039>
+    #[test]
+    fn test_system_call_precompiles_are_cold() {
+        const CONTRACT: Address = address!("0x0000000000000000000000000000000000002000");
+        const COLD: u64 = 2600;
+        const WARM: u64 = 100;
+
+        // GAS PUSH1 0x01 BALANCE POP GAS SWAP1 SUB PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
+        // Returns the access cost of `BALANCE(0x01)` plus 7 gas for the surrounding opcodes.
+        let code = Bytecode::new_legacy(bytes!("5a600131505a90035f5260205ff3"));
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+
+        let mut evm = Context::mainnet().with_db(db).build_mainnet();
+        let access_cost =
+            |result: ExecutionResult| U256::from_be_slice(result.output().unwrap()).to::<u64>() - 7;
+        let tx = |nonce| {
+            TxEnv::builder()
+                .kind(TxKind::Call(CONTRACT))
+                .gas_limit(100_000)
+                .nonce(nonce)
+                .build()
+                .unwrap()
+        };
+
+        // Pre-block system call, no transaction was executed yet.
+        let result = evm.system_call_commit(CONTRACT, Bytes::new()).unwrap();
+        assert_eq!(access_cost(result), COLD);
+
+        let result = evm.transact_commit(tx(0)).unwrap();
+        assert_eq!(access_cost(result), WARM);
+
+        // Post-block system call.
+        let result = evm.system_call_commit(CONTRACT, Bytes::new()).unwrap();
+        assert_eq!(access_cost(result), COLD);
+
+        // Warm precompiles are restored for the next transaction.
+        let result = evm.transact_commit(tx(1)).unwrap();
+        assert_eq!(access_cost(result), WARM);
+    }
 }

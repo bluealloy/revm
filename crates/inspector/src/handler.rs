@@ -2,8 +2,8 @@ use crate::{Inspector, InspectorEvmTr, JournalExt};
 use context::journaled_state::JournalCheckpoint;
 use context::{result::ExecutionResult, ContextTr, JournalEntry, JournalTr};
 use handler::{
-    evm::FrameTr, execution::runtime_oog_unwind, post_execution::build_result_gas, EvmTr,
-    FrameResult, Handler, ItemOrResult,
+    evm::FrameTr, execution::runtime_oog_unwind, post_execution::build_result_gas,
+    pre_execution::reset_warm_precompiles, EvmTr, FrameResult, Handler, ItemOrResult,
 };
 use interpreter::{
     instructions::{GasTable, InstructionTable},
@@ -161,6 +161,7 @@ where
         &mut self,
         evm: &mut Self::Evm,
     ) -> Result<ExecutionResult<Self::HaltReason>, Self::Error> {
+        reset_warm_precompiles(evm.ctx());
         // dummy values that are not used.
         let init_and_floor_gas = InitialAndFloorGas::new(0, 0);
         let mut gas = self.tx_gas(evm, &init_and_floor_gas);

@@ -7,7 +7,7 @@ mod tests {
     use database::{BenchmarkDB, BENCH_CALLER, BENCH_TARGET};
     use handler::{ExecuteEvm, MainBuilder, MainContext};
     use primitives::{
-        address,
+        address, bytes,
         eip7708::{ETH_TRANSFER_LOG_ADDRESS, ETH_TRANSFER_LOG_TOPIC},
         hardfork::SpecId,
         Address, Bytes, TxKind, B256, U256,
@@ -743,6 +743,39 @@ mod tests {
         assert!(result.is_success());
 
         assert!(evm.inspector.get_step_count() > 0);
+    }
+
+    /// The inspected system call has cold precompiles after a transaction, like
+    /// [`handler::Handler::run_system_call`].
+    ///
+    /// See <https://github.com/bluealloy/revm/issues/4039>
+    #[test]
+    fn test_system_call_inspection_precompiles_are_cold() {
+        // GAS PUSH1 0x01 BALANCE POP GAS SWAP1 SUB PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
+        // Returns the access cost of `BALANCE(0x01)` plus 7 gas for the surrounding opcodes.
+        let bytecode = Bytecode::new_raw(bytes!("5a600131505a90035f5260205ff3"));
+        let ctx = Context::mainnet().with_db(BenchmarkDB::new_bytecode(bytecode));
+        let mut evm = ctx.build_mainnet_with_inspector(TestInspector::new());
+
+        let tx = TxEnv::builder()
+            .caller(BENCH_CALLER)
+            .kind(TxKind::Call(BENCH_TARGET))
+            .gas_limit(100_000)
+            .build()
+            .unwrap();
+        let result = evm.inspect_one_tx(tx).unwrap();
+        assert_eq!(
+            U256::from_be_slice(result.output().unwrap()),
+            U256::from(100 + 7)
+        );
+
+        let result = evm
+            .inspect_one_system_call(BENCH_TARGET, Bytes::default())
+            .unwrap();
+        assert_eq!(
+            U256::from_be_slice(result.output().unwrap()),
+            U256::from(2600 + 7)
+        );
     }
 
     /// Regression test for inspector vs non-inspector divergence in
